@@ -88,6 +88,7 @@ public sealed class MainWindow : Window
     private bool dialogOpen;
     private bool openingFromNotification;
     private bool updatingConversationList;
+    private (string? ChatGuid, string? MessageGuid, long DateCreated) conversationListActivity;
     private int dirty;
     private bool scrollBottom;
     private int scrollVersion;
@@ -314,6 +315,10 @@ public sealed class MainWindow : Window
         ToolTipService.SetToolTip(filterButton, filterDescription);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(filterButton, filterDescription);
         var wanted = ConversationFilters.Apply(state, search.Text, unreadFilter.IsChecked, groupFilter.IsChecked);
+        var firstConversation = wanted.FirstOrDefault();
+        var nextActivity = (firstConversation?.Guid, firstConversation?.LastMessage?.Guid, firstConversation?.LastMessage?.DateCreated ?? 0);
+        var conversationOrderChanged = nextActivity != conversationListActivity;
+        conversationListActivity = nextActivity;
         emptyChats.Text = activeFilters.Count > 0 || search.Text.Length > 0 ? "No conversations match your search and filters." : "No conversations yet.";
         emptyChats.Visibility = wanted.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         updatingConversationList = true;
@@ -324,12 +329,23 @@ public sealed class MainWindow : Window
             for (var i = 0; i < wanted.Count; i++)
             {
                 if (!rows.TryGetValue(wanted[i].Guid, out var row)) { row = new(wanted[i], state); rows[row.Guid] = row; } else row.Update(wanted[i], state);
-                var old = chats.IndexOf(row); if (old < 0) chats.Insert(i, row); else if (old != i) chats.Move(old, i);
+                var old = chats.IndexOf(row);
+                if (old < 0)
+                {
+                    if (i < chats.Count) conversationOrderChanged = true;
+                    chats.Insert(i, row);
+                }
+                else if (old != i)
+                {
+                    conversationOrderChanged = true;
+                    chats.Move(old, i);
+                }
             }
             var selectedChat = chats.FirstOrDefault(c => c.Guid == state.Active);
             if (!selectingConversations && !ReferenceEquals(chatList.SelectedItem, selectedChat)) chatList.SelectedItem = selectedChat;
         }
         finally { updatingConversationList = false; }
+        if (conversationOrderChanged && chats.Count > 0) DispatcherQueue.TryEnqueue(ScrollConversationsToTop);
         UpdateDeletionSelection();
         if (state.Active != draftGuid)
         {
@@ -361,6 +377,13 @@ public sealed class MainWindow : Window
             else if (!ReferenceEquals(messages[i], row)) messages[i] = row;
         }
         if (scrollBottom || wasFollowing && lastBefore != messages.LastOrDefault()?.Message.Guid) { Scroll(); scrollBottom = false; }
+    }
+    private void ScrollConversationsToTop()
+    {
+        if (quitting || chats.Count == 0) return;
+        chatList.ScrollIntoView(chats[0], ScrollIntoViewAlignment.Leading);
+        chatList.UpdateLayout();
+        Visuals(chatList).OfType<ScrollViewer>().FirstOrDefault()?.ChangeView(null, 0, null, true);
     }
     private static string Signature(Message message) => message.Guid + "|" + string.Join(';', message.Reactions.Select(reaction => reaction.EventGuid + reaction.Emoji + reaction.Sender + reaction.IsFromMe)) + "|" + message.AssociatedMessageGuid + "|" + message.AssociatedMessageType + "|" + message.AssociatedMessageEmoji + "|" + message.BalloonBundleId + "|" + message.PayloadData?.GetRawText() + "|" + message.Service + "|" + message.ChatGuid + "|" + message.Error + "|" + message.Text + "|" + message.DateDelivered + "|" + message.DateRead + "|" + message.IsRead + "|" + string.Join(',', message.Attachments.Select(a => a.Guid + a.TransferName + a.MimeType + a.TotalBytes));
     public bool FollowingLatest => followLatest;
@@ -1880,6 +1903,39 @@ public sealed class MainWindow : Window
         for (var i = 0; i < 10; i++) { Render(); await Task.Delay(25); }
         if (sidebar.ScrollableHeight < 500 || Math.Abs(sidebar.VerticalOffset - sidebarOffset) > 2)
             throw new InvalidOperationException("Conversation sidebar moved during a background refresh.");
+        foreach (var activity in new[] { "received", "sent", "reaction", "already-first" })
+        {
+            sidebar.ChangeView(null, sidebar.ScrollableHeight / 2, null, true);
+            await Task.Delay(150);
+            var target = chats.Last().Guid;
+            if (activity == "already-first") target = chats[0].Guid;
+            if (activity == "sent")
+            {
+                target = guid;
+                composer.Text = "Sidebar scrolling acceptance message";
+                await SendAsync();
+            }
+            else
+            {
+                var incoming = new Message
+                {
+                    Guid = "synthetic-sidebar-" + activity,
+                    ChatGuid = target,
+                    Text = "Sidebar activity",
+                    DateCreated = Math.Max(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), state.Chats.Max(chat => chat.LastMessage?.DateCreated ?? 0) + 1)
+                };
+                if (activity == "reaction") incoming = incoming with { AssociatedMessageGuid = "synthetic-target", AssociatedMessageType = 2000, Text = "Loved an image" };
+                Client.Accept(incoming, notify: false);
+            }
+            Render();
+            await Task.Delay(250); root.UpdateLayout();
+            if (chats[0].Guid != target || sidebar.VerticalOffset > 2 || Client.Active != guid)
+                throw new InvalidOperationException("Conversation activity did not reveal the newest conversation while preserving the open chat: " + activity);
+            var updatedTop = (FrameworkElement)chatList.ContainerFromItem(chats[0]);
+            if (updatedTop.TransformToVisual(chatList).TransformPoint(new(0, 0)).Y < -2)
+                throw new InvalidOperationException("The first conversation remained above the sidebar viewport after activity.");
+        }
+        Data.Log.Log("conversation-activity-scroll-passed", new { received = true, sent = true, reactions = true, alreadyFirst = true, unchangedRefreshPreserved = true, activeConversationPreserved = true });
         ActivateChat(guid);
         await Task.Delay(750); root.UpdateLayout();
         if (chatList.ContainerFromItem(chatList.SelectedItem) is not FrameworkElement selected)
