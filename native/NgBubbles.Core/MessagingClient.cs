@@ -140,7 +140,6 @@ public sealed partial class MessagingClient : IDisposable
             if (active != null) await LoadConversationAsync(connection, active, null, token);
             List<string> pending;
             lock (gate) pending = Cache.ReadStates.Where(s => s.Value.LocalOnly && !s.Value.ManualUnread && !Cache.Unread.Contains(s.Key)).Select(s => s.Key).ToList();
-            if (active != null && Focused && Active == active) await ReadAsync(active, token);
             foreach (var guid in pending) await ReadRawAsync(guid, token, false);
             lock (gate) { status = "connected"; error = live?.Connected == true ? "" : "Live connection reconnecting; checking every 20 seconds."; }
             Publish(); QueueSave();
@@ -208,7 +207,6 @@ public sealed partial class MessagingClient : IDisposable
             {
                 if (name == "updated-message") ApplyUpdate(data);
                 else if (data.Deserialize<Message>(Json.Options) is { } message) Accept(message);
-                if (Active is { } guid && Focused) await ReadAsync(guid, token);
             }
             else if (name == "chat-read-status-changed" && data.TryGetProperty("chatGuid", out var guid) && data.TryGetProperty("read", out var read))
             {
@@ -327,7 +325,6 @@ public sealed partial class MessagingClient : IDisposable
         try
         {
             await LoadConversationAsync(connection, guid, before, lifetime.Token);
-            if (before == null && Focused && IsActive(guid)) await ReadAsync(guid, force: true);
         }
         finally { Publish(); QueueSave(); }
     }
@@ -482,11 +479,12 @@ public sealed partial class MessagingClient : IDisposable
         }
         finally { foreach (var readGate in heldGates) readGate.Release(); syncGate.Release(); }
     }
-    public async Task ReadAsync(string guid, CancellationToken token = default, bool force = false)
+    public async Task ReadAsync(string guid, CancellationToken token = default, bool force = true)
     {
         List<string> sources;
         lock (gate) sources = Conversations.Sources(Cache, guid).Select(c => c.Guid).ToList();
         foreach (var source in sources) await ReadRawAsync(source, token, force);
+        Publish(); QueueSave();
     }
     private async Task ReadRawAsync(string guid, CancellationToken token, bool force)
     {
@@ -505,18 +503,18 @@ public sealed partial class MessagingClient : IDisposable
         Api? connection;
         lock (gate)
         {
-            if (force && (!IsActive(guid) || !Focused)) return;
-            if (Cache.ReadStates.GetValueOrDefault(guid)?.ManualUnread == true && (!IsActive(guid) || !Focused)) return;
+            if (!force && Cache.ReadStates.GetValueOrDefault(guid)?.ManualUnread == true) return;
             if (Cache.Unread.Remove(guid) || force) SetReadState(guid, true);
             state = Cache.ReadStates.GetValueOrDefault(guid);
             connection = api;
+            if (connection == null) readError = "Read locally. Could not reach your Mac to synchronize read status.";
             if (state is not { LocalOnly: true } || connection == null ||
                 DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - state.SentAt < 5000 || !reads.Add(guid)) return;
         }
         Publish(); QueueSave();
         try
         {
-            if (!force && !(IsActive(guid) && Focused))
+            if (!force)
             {
                 await LoadHistoryAsync(connection, guid, null, token);
                 lock (gate)
@@ -562,8 +560,19 @@ public sealed partial class MessagingClient : IDisposable
             var message = result.Deserialize<Message>(Json.Options)!;
             Accept(message with { IsFromMe = true, ChatGuid = message.ChatGuid ?? message.Chats.FirstOrDefault()?.Guid ?? guid }, false);
             if (message.Error is not (null or 0)) throw new IOException("The server reported that this message was not sent. Your draft has been kept.");
+            _ = ReadAfterSendAsync(guid);
         }
         RequestSync();
+    }
+    private async Task ReadAfterSendAsync(string guid)
+    {
+        try { await ReadAsync(guid, lifetime.Token); }
+        catch (Exception e)
+        {
+            log.Log("read-after-send-failed", new { type = e.GetType().Name });
+            lock (gate) readError = "Message sent. Read status could not be synchronized with your Mac.";
+            Publish(); QueueSave();
+        }
     }
     public async Task<Message> LinkDetailsAsync(Message message)
     {
@@ -581,7 +590,9 @@ public sealed partial class MessagingClient : IDisposable
         var connection = api ?? throw new IOException("Connect first.");
         var result = await connection.RequestAsync("/chat/new", new { addresses, message = text, service, method = preferences.SendMethod }, token: lifetime.Token);
         await SyncAsync(lifetime.Token);
-        return result.GetProperty("guid").GetString()!;
+        var guid = result.GetProperty("guid").GetString()!;
+        _ = ReadAfterSendAsync(guid);
+        return guid;
     }
     public Dictionary<string, string> Drafts()
     {

@@ -42,7 +42,7 @@ public sealed class MainWindow : Window
     private CancellationTokenSource? deletionCancellation;
     private readonly OperationStatus operations = new();
     private OperationNotice? deletionNotice;
-    private readonly HashSet<string> markingUnread = [];
+    private readonly HashSet<string> markingReadStatus = [];
     private readonly HashSet<string> handledOperationErrors = [];
     private readonly StackPanel deletionBar = new() { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new(12, 0, 12, 8), Visibility = Visibility.Collapsed };
     private readonly Button deleteSelected = new() { Content = "Delete selected (0)", IsEnabled = false };
@@ -86,7 +86,6 @@ public sealed class MainWindow : Window
     private bool quitting;
     private bool sending;
     private bool dialogOpen;
-    private bool openingFromNotification;
     private bool updatingConversationList;
     private (string? ChatGuid, string? MessageGuid, long DateCreated) conversationListActivity;
     private int dirty;
@@ -114,11 +113,7 @@ public sealed class MainWindow : Window
         Client.Notification += notification => DispatcherQueue.TryEnqueue(() => _ = notifications.ShowAsync(notification, Client.Snapshot()));
         paint.Tick += (_, _) => { if (Interlocked.Exchange(ref dirty, 0) == 1) Render(); MaintainScroll(); };
         paint.Start();
-        Activated += async (_, args) =>
-        {
-            Client.Focused = args.WindowActivationState != WindowActivationState.Deactivated && AppWindow.IsVisible;
-            if (Client.Focused && !openingFromNotification && Client.Active is { } guid) await RunAsync(() => Task.Run(() => Client.ReadAsync(guid, force: true)));
-        };
+        Activated += (_, args) => Client.Focused = args.WindowActivationState != WindowActivationState.Deactivated && AppWindow.IsVisible;
         AppWindow.Closing += (sender, args) => { windowState.Capture(); _ = windowState.SaveAsync(); if (!quitting && tray != null) { args.Cancel = true; Client.Focused = false; AppWindow.Hide(); } };
         Closed += async (_, _) => { foreach (var viewer in attachmentWindows.ToArray()) viewer.Close(); paint.Stop(); windowState.Stop(); windowLifetime.Cancel(); updater.Dispose(); tray?.Dispose(); notifications.Dispose(); await windowState.SaveAsync(); await Client.SaveAsync(); Client.Dispose(); Application.Current.Exit(); };
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
@@ -504,7 +499,7 @@ public sealed class MainWindow : Window
     }
     public async Task MarkConversationUnreadAsync(string guid)
     {
-        if (!markingUnread.Add(guid)) return;
+        if (!markingReadStatus.Add(guid)) return;
         var notice = operations.Begin("Marking conversation unread…");
         try
         {
@@ -514,7 +509,25 @@ public sealed class MainWindow : Window
             else ReportOperationError(notice, result.Message);
         }
         catch (Exception e) { Data.Log.Log("mark-unread-failed", new { type = e.GetType().Name }); ReportOperationError(notice, e is IOException ? e.Message : "Could not mark the conversation unread. See Diagnostics."); }
-        finally { markingUnread.Remove(guid); Render(); }
+        finally { markingReadStatus.Remove(guid); Render(); }
+    }
+    public async Task MarkConversationReadAsync(string guid)
+    {
+        if (!markingReadStatus.Add(guid)) return;
+        var notice = operations.Begin("Marking conversation read…");
+        try
+        {
+            await Task.Run(() => Client.ReadAsync(guid));
+            var errorMessage = Client.Snapshot().Error;
+            if (errorMessage.StartsWith("Read locally.", StringComparison.Ordinal)) ReportOperationError(notice, errorMessage);
+            else notice.Complete("Conversation marked read.");
+        }
+        catch (Exception e)
+        {
+            Data.Log.Log("mark-read-failed", new { type = e.GetType().Name });
+            ReportOperationError(notice, "Could not mark the conversation read. See Diagnostics.");
+        }
+        finally { markingReadStatus.Remove(guid); Render(); }
     }
     private void ReportOperationError(OperationNotice notice, string message)
     {
@@ -652,7 +665,6 @@ public sealed class MainWindow : Window
     {
         if (guid != null)
         {
-            openingFromNotification = true;
             if (draftGuid is { } previous) Client.Draft(previous, composer.Text);
             Client.Select(guid);
         }
@@ -667,14 +679,10 @@ public sealed class MainWindow : Window
     }
     private async Task SelectAndRevealAsync(string guid)
     {
-        try
-        {
-            ClearConversationFilters(); search.Text = "";
-            await SelectAsync(guid);
-            var row = chats.FirstOrDefault(c => c.Guid == Client.Active);
-            if (row != null) { chatList.SelectedItem = row; chatList.ScrollIntoView(row); }
-        }
-        finally { openingFromNotification = false; }
+        ClearConversationFilters(); search.Text = "";
+        await SelectAsync(guid);
+        var row = chats.FirstOrDefault(c => c.Guid == Client.Active);
+        if (row != null) { chatList.SelectedItem = row; chatList.ScrollIntoView(row); }
     }
     private async Task SendAsync(bool imagesOnly = false, IReadOnlyCollection<string>? imageIds = null)
     {
@@ -826,7 +834,7 @@ public sealed class MainWindow : Window
             var preview = new ToggleSwitch { Header = "Message previews in notifications", IsOn = current.Preview };
             var startup = new ToggleSwitch { Header = "Start with Windows", IsOn = current.LaunchAtLogin };
             connection.Children.Add(method);
-            connection.Children.Add(new TextBlock { Text = "Messages are automatically marked read on your Mac when Private API is available.", TextWrapping = TextWrapping.Wrap, Opacity = .7 });
+            connection.Children.Add(new TextBlock { Text = "Conversations are marked read when you send a message or choose Mark as read. Private API enables synchronization with your Mac.", TextWrapping = TextWrapping.Wrap, Opacity = .7 });
             var preferencesPanel = new StackPanel { Spacing = 14 };
             preferencesPanel.Children.Add(enabled); preferencesPanel.Children.Add(preview); preferencesPanel.Children.Add(startup);
             var test = Button("Test notification", () => { if (!notifications.Available) ShowError("Windows notification registration failed. See Diagnostics."); else notifications.Show(new("", "NG Bubbles", "Notifications are working."), true); }); preferencesPanel.Children.Add(test);
@@ -1476,8 +1484,15 @@ public sealed class MainWindow : Window
         unreadFilter.IsChecked = true; Render();
         if (!chats.Any(item => item.Guid == guid)) throw new InvalidOperationException("The marked conversation is missing from the unread filter.");
         await SelectAndRevealAsync(guid);
-        if (Client.Snapshot().Unread.Contains(guid)) throw new InvalidOperationException("Reopening the conversation did not clear its unread marker.");
-        Data.Log.Log("mark-unread-menu-passed", new { contextMenu = true, unread = true, draftPreserved = true, home = true, unreadFilter = true, reopenReads = true });
+        if (!Client.Snapshot().Unread.Contains(guid)) throw new InvalidOperationException("Viewing the conversation cleared its unread marker.");
+        if (menu.Items.OfType<MenuFlyoutItem>().SingleOrDefault(item => item.Text == "Mark as read") is not { } readAction)
+            throw new InvalidOperationException("Mark as read is missing from the conversation context menu.");
+        ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.MenuFlyoutItemAutomationPeer(readAction).GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)).Invoke();
+        for (var attempt = 0; attempt < 100 && Client.Snapshot().Unread.Contains(guid); attempt++) await Task.Delay(25);
+        if (Client.Snapshot().Unread.Contains(guid) || Client.Active != guid || Client.Draft(guid) != "Keep this unread draft")
+            throw new InvalidOperationException("Explicit Mark as read did not preserve the conversation and its draft.");
+        Data.Log.Log("mark-unread-menu-passed", new { contextMenu = true, unread = true, draftPreserved = true, home = true, unreadFilter = true, reopenPreservesUnread = true, manualRead = true });
+        Data.Log.Log("explicit-read-triggers-passed", new { viewingPreservesUnread = true, manualRead = true, manualUnread = true, draftPreserved = true });
     }
     private async Task ImageCompositionSmokeTestAsync(string guid)
     {

@@ -75,13 +75,65 @@ public sealed class ClientTests
     }
 
     [Fact]
-    public async Task InitialUnreadComesFromServerAndReadingAutomaticallyUpdatesMac()
+    public async Task ViewingSyncAndLiveMessagesPreserveUnreadWhileFocused()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        await fixture.ConnectAsync();
+        fixture.Client.Focused = true;
+        await fixture.Client.OpenAsync(fixture.Guid);
+        await fixture.Client.SyncAsync();
+        var incoming = await fixture.CommandAsync(new { action = "incoming", text = "Keep this unread while viewing" });
+        var incomingGuid = incoming.GetProperty("guid").GetString();
+        await Fixture.UntilAsync(() => fixture.Client.Snapshot().Messages.Any(message => message.Guid == incomingGuid));
+        fixture.Client.Focused = false;
+        fixture.Client.Focused = true;
+        await fixture.Client.SyncAsync();
+        Assert.Contains(fixture.Guid, fixture.Client.Snapshot().Unread);
+        Assert.Empty((await fixture.CommandAsync(new { action = "reads" })).EnumerateArray());
+    }
+    [Fact]
+    public async Task SuccessfulSendClearsManualUnreadEvenWithoutWindowFocus()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        await fixture.ConnectAsync();
+        await fixture.Client.MarkUnreadAsync(fixture.Guid);
+        await fixture.Client.SendAsync(fixture.Guid, "An intentional reply");
+        await Fixture.UntilAsync(() => fixture.Log.Report().Contains("read-sent"));
+        await fixture.Client.SyncAsync();
+        Assert.DoesNotContain(fixture.Guid, fixture.Client.Snapshot().Unread);
+        Assert.NotEmpty((await fixture.CommandAsync(new { action = "reads" })).EnumerateArray());
+    }
+    [Fact]
+    public async Task FailedSendPreservesUnreadAndDoesNotRequestRead()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        await fixture.ConnectAsync();
+        await fixture.CommandAsync(new { action = "fail-sends", value = true });
+        await Assert.ThrowsAsync<IOException>(() => fixture.Client.SendAsync(fixture.Guid, "Unconfirmed reply"));
+        Assert.Contains(fixture.Guid, fixture.Client.Snapshot().Unread);
+        Assert.Empty((await fixture.CommandAsync(new { action = "reads" })).EnumerateArray());
+    }
+    [Fact]
+    public async Task ReadSyncFailureDoesNotTurnASuccessfulSendIntoASendFailure()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        await fixture.ConnectAsync();
+        await fixture.CommandAsync(new { action = "fail-reads", value = true });
+        await fixture.Client.SendAsync(fixture.Guid, "Confirmed reply");
+        await Fixture.UntilAsync(() => fixture.Log.Report().Contains("read-retry"));
+        Assert.DoesNotContain(fixture.Guid, fixture.Client.Snapshot().Unread);
+        Assert.Single((await fixture.CommandAsync(new { action = "received" })).EnumerateArray());
+        Assert.Contains("Read locally", fixture.Client.Snapshot().Error);
+    }
+    [Fact]
+    public async Task ExplicitReadUpdatesTheMacAndLocalUnreadStatus()
     {
         await using var fixture = await Fixture.StartAsync();
         await fixture.ConnectAsync();
         Assert.Contains(fixture.Guid, fixture.Client.Snapshot().Unread);
         fixture.Client.Focused = true;
         await fixture.Client.OpenAsync(fixture.Guid);
+        await fixture.Client.ReadAsync(fixture.Guid);
         Assert.DoesNotContain(fixture.Guid, fixture.Client.Snapshot().Unread);
         var reads = await fixture.CommandAsync(new { action = "reads" });
         Assert.NotEmpty(reads.EnumerateArray());
@@ -89,13 +141,14 @@ public sealed class ClientTests
         Assert.DoesNotContain(fixture.Guid, fixture.Client.Snapshot().Unread);
     }
     [Fact]
-    public async Task OpeningStillMarksServerReadWhenLocalUnreadIndicatorIsMissing()
+    public async Task ExplicitReadStillUpdatesServerWhenLocalUnreadIndicatorIsMissing()
     {
         await using var fixture = await Fixture.StartAsync();
         await fixture.ConnectAsync();
         fixture.Client.Cache.Unread.Clear();
         fixture.Client.Focused = true;
         await fixture.Client.OpenAsync(fixture.Guid);
+        await fixture.Client.ReadAsync(fixture.Guid);
         Assert.Contains(fixture.Guid, (await fixture.CommandAsync(new { action = "reads" })).EnumerateArray().Select(x => x.GetString()));
         await fixture.Client.SyncAsync();
         Assert.DoesNotContain(fixture.Guid, fixture.Client.Snapshot().Unread);
@@ -108,6 +161,7 @@ public sealed class ClientTests
         await fixture.ConnectAsync();
         fixture.Client.Focused = true;
         await fixture.Client.OpenAsync(fixture.Guid);
+        await fixture.Client.ReadAsync(fixture.Guid);
         fixture.Client.Focused = false;
         await fixture.Client.SyncAsync();
         Assert.True(fixture.Client.Cache.ReadStates[fixture.Guid].LocalOnly);
@@ -128,6 +182,7 @@ public sealed class ClientTests
         await fixture.ConnectAsync();
         fixture.Client.Focused = true;
         await fixture.Client.OpenAsync(fixture.Guid);
+        await fixture.Client.ReadAsync(fixture.Guid);
         fixture.Client.Focused = false;
         var before = (await fixture.CommandAsync(new { action = "reads" })).GetArrayLength();
         await fixture.CommandAsync(new { action = "incoming", text = "Still unread on another device", emit = false });
@@ -156,6 +211,7 @@ public sealed class ClientTests
         await using var fixture = await Fixture.StartAsync(); await fixture.ConnectAsync();
         await fixture.CommandAsync(new { action = "fail-reads", value = true });
         fixture.Client.Focused = true; await fixture.Client.OpenAsync(fixture.Guid);
+        await fixture.Client.ReadAsync(fixture.Guid);
         Assert.True(fixture.Client.Cache.ReadStates[fixture.Guid].LocalOnly);
         fixture.Client.Focused = false;
         await fixture.CommandAsync(new { action = "fail-reads", value = false });
@@ -311,7 +367,7 @@ public sealed class ClientTests
         Assert.DoesNotContain(fixture.Guid, (await fixture.CommandAsync(new { action = "reads" })).EnumerateArray().Select(x => x.GetString()));
     }
     [Fact]
-    public async Task ExplicitManualUnreadEventSurvivesUntilViewedEvenWithoutUnreadRows()
+    public async Task ExplicitManualUnreadEventSurvivesViewingUntilExplicitRead()
     {
         await using var fixture = await Fixture.StartAsync(); await fixture.ConnectAsync();
         fixture.Client.Focused = true; await fixture.Client.OpenAsync(fixture.Guid);
@@ -321,6 +377,8 @@ public sealed class ClientTests
         await fixture.Client.SyncAsync();
         Assert.Contains(fixture.Guid, fixture.Client.Snapshot().Unread);
         fixture.Client.Focused = true; await fixture.Client.OpenAsync(fixture.Guid);
+        Assert.Contains(fixture.Guid, fixture.Client.Snapshot().Unread);
+        await fixture.Client.ReadAsync(fixture.Guid);
         Assert.DoesNotContain(fixture.Guid, fixture.Client.Snapshot().Unread);
     }
     [Fact]
@@ -351,6 +409,7 @@ public sealed class ClientTests
         await using var fixture = await Fixture.StartAsync(); await fixture.ConnectAsync();
         await fixture.CommandAsync(new { action = "fail-reads", value = true });
         fixture.Client.Focused = true; await fixture.Client.OpenAsync(fixture.Guid);
+        await fixture.Client.ReadAsync(fixture.Guid);
         fixture.Client.Focused = false;
         var before = (await fixture.CommandAsync(new { action = "reads" })).GetArrayLength();
         await fixture.CommandAsync(new { action = "incoming", text = "Do not mark this unseen message read", emit = false });
@@ -378,6 +437,7 @@ public sealed class ClientTests
         await fixture.CommandAsync(new { action = "private-api", value = false });
         await fixture.ConnectAsync(); fixture.Client.Focused = true;
         await fixture.Client.OpenAsync(fixture.Guid);
+        await fixture.Client.ReadAsync(fixture.Guid);
         Assert.DoesNotContain(fixture.Guid, fixture.Client.Snapshot().Unread);
         Assert.Empty((await fixture.CommandAsync(new { action = "reads" })).EnumerateArray());
         await fixture.CommandAsync(new { action = "private-api", value = true });

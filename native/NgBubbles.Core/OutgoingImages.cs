@@ -129,6 +129,7 @@ public sealed partial class MessagingClient
             Accept(message with { IsFromMe = true, ChatGuid = message.ChatGuid ?? rawGuid }, false);
             if (message.Error is not (null or 0)) throw new IOException("The server could not send this image. Your remaining images have been kept.");
             await RemoveImageAsync(guid, image);
+            _ = ReadAfterSendAsync(guid);
             progress?.Report(new(++completed, pending.Count)); RequestSync();
         }
     }

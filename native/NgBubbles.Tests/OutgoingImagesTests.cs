@@ -24,7 +24,10 @@ public sealed class OutgoingImagesTests
         fixture.Client.Draft(fixture.Guid, "Unsent text draft");
         await fixture.Client.QueueImagesAsync(fixture.Guid, [ImageFile(), ImageFile()]);
         var queued = fixture.Client.Images(fixture.Guid); Assert.Equal(2, queued.Count);
+        Assert.Contains(fixture.Guid, fixture.Client.Snapshot().Unread);
         await fixture.Client.SendImagesAsync(fixture.Guid);
+        await Fixture.UntilAsync(() => fixture.Log.Report().Contains("read-sent"));
+        Assert.DoesNotContain(fixture.Guid, fixture.Client.Snapshot().Unread);
         var requests = (await fixture.CommandAsync(new { action = "image-requests" })).EnumerateArray().ToList();
         Assert.Equal(2, requests.Count);
         foreach (var request in requests)

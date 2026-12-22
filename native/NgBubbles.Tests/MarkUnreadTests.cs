@@ -6,24 +6,25 @@ namespace NgBubbles.Tests;
 public sealed class MarkUnreadTests
 {
     [Fact]
-    public async Task ReopeningWhileMarkUnreadIsStillInFlightReadsAfterTheUnreadMutation()
+    public async Task ExplicitReadWhileMarkUnreadIsStillInFlightReadsAfterTheUnreadMutation()
     {
         await using var fixture = await Fixture.StartAsync(); await fixture.ConnectAsync();
         fixture.Client.Focused = true; await fixture.Client.OpenAsync(fixture.Guid);
         await fixture.CommandAsync(new { action = "delay-unread", value = 200 });
         var marking = fixture.Client.MarkUnreadAsync(fixture.Guid);
         await Fixture.UntilAsync(() => fixture.Client.Active == null && fixture.Client.Snapshot().Unread.Contains(fixture.Guid));
-        var opening = fixture.Client.OpenAsync(fixture.Guid);
+        var opening = fixture.Client.ReadAsync(fixture.Guid);
         await Task.WhenAll(marking, opening);
         await fixture.Client.SyncAsync();
-        Assert.Equal(fixture.Guid, fixture.Client.Active);
+        Assert.Null(fixture.Client.Active);
         Assert.DoesNotContain(fixture.Guid, fixture.Client.Snapshot().Unread);
     }
     [Fact]
-    public async Task MarkingOpenConversationUnreadUpdatesServerAndStaysUnreadUntilReopened()
+    public async Task MarkingOpenConversationUnreadUpdatesServerAndStaysUnreadWhenReopened()
     {
         await using var fixture = await Fixture.StartAsync(); await fixture.ConnectAsync();
         fixture.Client.Focused = true; await fixture.Client.OpenAsync(fixture.Guid);
+        await fixture.Client.ReadAsync(fixture.Guid);
         fixture.Client.Draft(fixture.Guid, "Keep my draft");
         Assert.DoesNotContain(fixture.Guid, fixture.Client.Snapshot().Unread);
         await fixture.Client.MarkUnreadAsync(fixture.Guid);
@@ -33,7 +34,7 @@ public sealed class MarkUnreadTests
         await fixture.Client.SyncAsync();
         Assert.Contains(fixture.Guid, fixture.Client.Snapshot().Unread);
         await fixture.Client.OpenAsync(fixture.Guid);
-        Assert.DoesNotContain(fixture.Guid, fixture.Client.Snapshot().Unread);
+        Assert.Contains(fixture.Guid, fixture.Client.Snapshot().Unread);
     }
     [Fact]
     public async Task PrivateApiUnavailableKeepsLocalMarkerAcrossSyncAndRestart()
