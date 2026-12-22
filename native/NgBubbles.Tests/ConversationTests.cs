@@ -26,6 +26,9 @@ public sealed class ConversationTests
         Assert.Equal(502, messages.Select(m => m.Guid).Distinct().Count());
         Assert.Contains(messages, m => Model.IsTextMessage(m));
         Assert.Contains(messages, m => Model.MessageService(m) == "iMessage");
+        Assert.Empty((await fixture.CommandAsync(new { action = "reads" })).EnumerateArray());
+        Assert.Contains(fixture.Guid, fixture.Client.Snapshot().Unread);
+        await fixture.Client.ReadAsync(sms);
         var reads = (await fixture.CommandAsync(new { action = "reads" })).EnumerateArray().Select(r => r.GetString()).ToList();
         Assert.Contains(fixture.Guid, reads);
         Assert.Contains(sms, reads);

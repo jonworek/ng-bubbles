@@ -42,7 +42,7 @@ public sealed class MainWindow : Window
     private CancellationTokenSource? deletionCancellation;
     private readonly OperationStatus operations = new();
     private OperationNotice? deletionNotice;
-    private readonly HashSet<string> markingReadStatus = [];
+    private readonly HashSet<(string Guid, bool Unread)> markingReadStatus = [];
     private readonly HashSet<string> handledOperationErrors = [];
     private readonly StackPanel deletionBar = new() { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new(12, 0, 12, 8), Visibility = Visibility.Collapsed };
     private readonly Button deleteSelected = new() { Content = "Delete selected (0)", IsEnabled = false };
@@ -499,7 +499,7 @@ public sealed class MainWindow : Window
     }
     public async Task MarkConversationUnreadAsync(string guid)
     {
-        if (!markingReadStatus.Add(guid)) return;
+        if (!markingReadStatus.Add((guid, true))) return;
         var notice = operations.Begin("Marking conversation unread…");
         try
         {
@@ -509,11 +509,11 @@ public sealed class MainWindow : Window
             else ReportOperationError(notice, result.Message);
         }
         catch (Exception e) { Data.Log.Log("mark-unread-failed", new { type = e.GetType().Name }); ReportOperationError(notice, e is IOException ? e.Message : "Could not mark the conversation unread. See Diagnostics."); }
-        finally { markingReadStatus.Remove(guid); Render(); }
+        finally { markingReadStatus.Remove((guid, true)); Render(); }
     }
     public async Task MarkConversationReadAsync(string guid)
     {
-        if (!markingReadStatus.Add(guid)) return;
+        if (!markingReadStatus.Add((guid, false))) return;
         var notice = operations.Begin("Marking conversation read…");
         try
         {
@@ -527,7 +527,7 @@ public sealed class MainWindow : Window
             Data.Log.Log("mark-read-failed", new { type = e.GetType().Name });
             ReportOperationError(notice, "Could not mark the conversation read. See Diagnostics.");
         }
-        finally { markingReadStatus.Remove(guid); Render(); }
+        finally { markingReadStatus.Remove((guid, false)); Render(); }
     }
     private void ReportOperationError(OperationNotice notice, string message)
     {

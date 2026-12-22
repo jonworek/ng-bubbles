@@ -19,7 +19,7 @@ shipped in the native application.
 - Distinct light/dark conversation headers and compact bubbles sized to their message text.
 - Native Windows text entry with selection, clipboard, spelling, keyboard and accessibility support.
 - REST recovery and a reconnecting Socket.IO-compatible live connection.
-- Server-authoritative unread status and automatic read synchronization when Private API is available.
+- Server-authoritative unread status with explicit read/unread actions and read-on-send. Viewing a conversation preserves unread status. Private API enables server synchronization.
 - Contact photographs, server group icons, and member portrait/initial circles as group fallback.
 - Icon-only downloads belong to each attachment tile. Multiple photos use a two-column grid of separate 146 × 146 squares. Rich links show one clickable card with server-supplied title and preview art, rather than raw iMessage plugin files.
 - Fixed 300 × 220 inline image/video previews reserve space before downloading, preventing attachment layout shifts. Images fit without cropping; click to open a larger resizable, zoomable window. Audio reserves a compact 300 × 80 frame. Save original attachments separately.
@@ -285,7 +285,7 @@ standard or Private API method and are never automatically replayed. Confirmed
 images are cleared one at a time; after an unconfirmed send, check delivery before
 retrying the remaining draft.
 
-### Mark a conversation unread
+### Mark a conversation read or unread
 
 Right-click a conversation in the list and choose **Mark as unread**. Its unread
 dot, unread filter, dashboard, and tray count update immediately. Marking the open
