@@ -1463,7 +1463,9 @@ public sealed class MainWindow : Window
         EndConversationSelection();
         if (chatList.SelectionMode != ListViewSelectionMode.Single || deletionBar.Visibility != Visibility.Collapsed || Client.Active != active)
             throw new InvalidOperationException("Cancel did not restore normal conversation navigation.");
-        if (new ChatRow().ContextFlyout is not MenuFlyout menu || menu.Items.Count != 3)
+        if (new ChatRow().ContextFlyout is not MenuFlyout menu ||
+            !menu.Items.OfType<MenuFlyoutItem>().Any(item => item.Text == "Delete conversation…") ||
+            !menu.Items.OfType<MenuFlyoutItem>().Any(item => item.Text == "Select conversations…"))
             throw new InvalidOperationException("Conversation context menu is missing deletion controls.");
         Data.Log.Log("conversation-deletion-passed", new { multiSelect = true, selectionStable = true, draftRetained = true, confirmation = true, cancelSafe = true, contextMenu = true });
     }
