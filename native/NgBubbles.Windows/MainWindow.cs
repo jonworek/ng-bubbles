@@ -1834,9 +1834,17 @@ public sealed class MainWindow : Window
         if (FollowingLatest || viewer.VerticalOffset >= viewer.ScrollableHeight - 20)
             throw new InvalidOperationException("Native scrolling without a wheel event was forced back to the bottom.");
         var nativeOffset = viewer.VerticalOffset;
+        var nativeAnchor = messages[((ItemsStackPanel)messageList.ItemsPanelRoot).FirstVisibleIndex].Message.Guid;
+        var nativeAnchorRow = messages.Single(item => item.Message.Guid == nativeAnchor);
+        var nativeTop = ((FrameworkElement)messageList.ContainerFromItem(nativeAnchorRow)).TransformToVisual(messageList).TransformPoint(new(0, 0)).Y;
         for (var refresh = 0; refresh < 10; refresh++) { Render(); await Task.Delay(50); }
-        if (Math.Abs(viewer.VerticalOffset - nativeOffset) > 2)
-            throw new InvalidOperationException("A refresh overrode native scrolling without a wheel event.");
+        root.UpdateLayout();
+        nativeAnchorRow = messages.Single(item => item.Message.Guid == nativeAnchor);
+        var nativeContainer = messageList.ContainerFromItem(nativeAnchorRow) as FrameworkElement;
+        var nativeDisplacement = nativeContainer == null ? double.MaxValue : nativeContainer.TransformToVisual(messageList).TransformPoint(new(0, 0)).Y - nativeTop;
+        Data.Log.Log("native-scroll-position", new { offsetChange = viewer.VerticalOffset - nativeOffset, displacement = nativeDisplacement, following = FollowingLatest });
+        if (FollowingLatest || Math.Abs(nativeDisplacement) > 2)
+            throw new InvalidOperationException("A refresh moved the visible message during native scrolling.");
         var reopening = SelectAsync(guid);
         await Task.Delay(40); root.UpdateLayout();
         BeginUserScroll(false);
